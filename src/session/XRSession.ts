@@ -17,6 +17,7 @@ import {
   P_SESSION,
   P_SPACE,
   P_WEBGL_LAYER,
+  P_WEBGPU_LAYER,
 } from '../private.js';
 import type { WebXRFeature, XRDevice } from '../device/XRDevice.js';
 import { XRAnchor, XRAnchorSet, XRAnchorUtils } from '../anchors/XRAnchor.js';
@@ -35,6 +36,7 @@ import {
   XRReferenceSpaceType,
 } from '../spaces/XRReferenceSpace.js';
 import { XRRenderState, XRRenderStateInit } from './XRRenderState.js';
+import { XRProjectionLayer, XRGPUBinding } from '../layers/XRWebGPULayer.js';
 import {
   XRSessionEvent,
   XRSessionEventHandler,
@@ -76,6 +78,12 @@ type CallbackData = {
   callback: XRFrameRequestCallback;
   cancelled: boolean;
 };
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
 
 export class XRSession extends EventTarget {
   [P_SESSION]: {
@@ -199,11 +207,22 @@ export class XRSession extends EventTarget {
         }
 
         const baseLayer = this[P_SESSION].renderState.baseLayer;
-        if (baseLayer === null) {
+        const projectionLayer = this[P_SESSION].renderState.layers.find(
+          (layer): layer is XRProjectionLayer =>
+            layer instanceof XRProjectionLayer,
+        );
+        if (baseLayer === null && projectionLayer === undefined) {
           return;
         }
-        const context = baseLayer.context;
-        const canvas = context.canvas;
+        const context = baseLayer?.context ?? null;
+        const canvas =
+          baseLayer?.context.canvas ??
+          this[P_SESSION].device[P_DEVICE].webgpu?.canvas ??
+          null;
+        assert(
+          canvas,
+          'XRSession requires either a base layer canvas or XRDeviceOptions.webgpu.canvas',
+        );
 
         /**
          * This code snippet is designed to clear the buffers attached to an opaque framebuffer
@@ -233,7 +252,7 @@ export class XRSession extends EventTarget {
          * prevent rendering artifacts from past frames. It ensures that each new frame starts
          * with a clean slate.
          */
-        if (this[P_SESSION].mode != 'inline') {
+        if (context && this[P_SESSION].mode != 'inline') {
           const currentClearColor = context.getParameter(
             context.COLOR_CLEAR_VALUE,
           );
@@ -263,7 +282,8 @@ export class XRSession extends EventTarget {
 
         // Calculate projection matrices
         const { depthNear, depthFar } = this[P_SESSION].renderState;
-        const { width, height } = canvas;
+        const width = projectionLayer?.textureWidth ?? canvas.width;
+        const height = projectionLayer?.textureHeight ?? canvas.height;
         if (this[P_SESSION].mode !== 'inline') {
           const aspect =
             (width * (this[P_SESSION].device.stereoEnabled ? 0.5 : 1.0)) /
@@ -350,6 +370,15 @@ export class XRSession extends EventTarget {
           }
         }
         this[P_SESSION].currentFrameCallbacks = null;
+
+        if (projectionLayer) {
+          const webgpu = this[P_SESSION].device[P_DEVICE].webgpu;
+          assert(
+            webgpu,
+            'XRSession requires XRDeviceOptions.webgpu when using XRProjectionLayer',
+          );
+          XRGPUBinding.composeProjectionLayer(projectionLayer, webgpu);
+        }
 
         // - Set frame’s active boolean to false.
         frame[P_FRAME].active = false;
@@ -576,6 +605,22 @@ export class XRSession extends EventTarget {
         'InvalidStateError',
       );
     }
+    if (state.layers) {
+      for (const layer of state.layers) {
+        if (!(layer instanceof XRProjectionLayer)) {
+          throw new DOMException(
+            'Only XRProjectionLayer is supported in iwer layers mode',
+            'NotSupportedError',
+          );
+        }
+        if (layer[P_WEBGPU_LAYER].session !== this) {
+          throw new DOMException(
+            'Layer was created by a different XRSession',
+            'InvalidStateError',
+          );
+        }
+      }
+    }
 
     if (
       state.inlineVerticalFieldOfView != null &&
@@ -591,6 +636,10 @@ export class XRSession extends EventTarget {
       baseLayer:
         state.baseLayer ||
         this[P_SESSION].pendingRenderState?.baseLayer ||
+        undefined,
+      layers:
+        state.layers ||
+        this[P_SESSION].pendingRenderState?.layers ||
         undefined,
       depthFar:
         state.depthFar ||
@@ -729,6 +778,7 @@ export class XRSession extends EventTarget {
         );
       } else {
         globalThis.cancelAnimationFrame(this[P_SESSION].deviceFrameHandle!);
+        this[P_SESSION].ended = true;
         this[P_SESSION].device[P_DEVICE].onSessionEnd();
         this.dispatchEvent(new XRSessionEvent('end', { session: this }));
         resolve();

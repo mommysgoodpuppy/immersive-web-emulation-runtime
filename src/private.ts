@@ -17,6 +17,7 @@ export const P_GAMEPAD = Symbol('@iwer/gamepad');
 export const P_SYSTEM = Symbol('@iwer/xr-system');
 export const P_INPUT_SOURCE = Symbol('@iwer/xr-input-source');
 export const P_WEBGL_LAYER = Symbol('@iwer/xr-webgl-layer');
+export const P_WEBGPU_LAYER = Symbol('@iwer/xr-webgpu-layer');
 export const P_MESH = Symbol('@iwer/xr-mesh');
 export const P_PLANE = Symbol('@iwer/xr-plane');
 export const P_JOINT_POSE = Symbol('@iwer/xr-joint-pose');
