@@ -219,10 +219,12 @@ export class XRSession extends EventTarget {
           baseLayer?.context.canvas ??
           this[P_SESSION].device[P_DEVICE].webgpu?.canvas ??
           null;
-        assert(
-          canvas,
-          'XRSession requires either a base layer canvas or XRDeviceOptions.webgpu.canvas',
-        );
+        if (projectionLayer === undefined) {
+          assert(
+            canvas,
+            'XRSession requires either a base layer canvas or XRDeviceOptions.webgpu.canvas',
+          );
+        }
 
         /**
          * This code snippet is designed to clear the buffers attached to an opaque framebuffer
@@ -282,8 +284,12 @@ export class XRSession extends EventTarget {
 
         // Calculate projection matrices
         const { depthNear, depthFar } = this[P_SESSION].renderState;
-        const width = projectionLayer?.textureWidth ?? canvas.width;
-        const height = projectionLayer?.textureHeight ?? canvas.height;
+        const width = projectionLayer?.textureWidth ?? canvas?.width;
+        const height = projectionLayer?.textureHeight ?? canvas?.height;
+        assert(
+          width != null && height != null,
+          'XRSession could not determine render target dimensions',
+        );
         if (this[P_SESSION].mode !== 'inline') {
           const aspect = width / height;
           mat4.perspective(

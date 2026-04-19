@@ -101,10 +101,12 @@ export interface XRDeviceOptions {
   headsetQuaternion: Quaternion;
   canvasContainer: HTMLDivElement;
   webgpu: {
-    canvas: { width: number; height: number };
-    context: any;
+    canvas?: { width: number; height: number };
+    context?: any;
     device: any;
     format: string;
+    width?: number;
+    height?: number;
     present?: () => void;
   };
 }

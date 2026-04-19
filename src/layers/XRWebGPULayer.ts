@@ -27,10 +27,12 @@ type ProjectionLayerInit = {
 };
 
 type WebGPUCanvasConfig = {
-  canvas: { width: number; height: number };
-  context: GPUCanvasContextLike;
+  canvas?: { width: number; height: number };
+  context?: GPUCanvasContextLike | null;
   device: GPUDeviceLike;
   format: GPUTextureFormatLike;
+  width?: number;
+  height?: number;
   present?: () => void;
 };
 
@@ -46,6 +48,16 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
     throw new Error(message);
   }
+}
+
+function getWebGPUOutputSize(webgpu: WebGPUCanvasConfig): { width: number; height: number } {
+  const width = webgpu.canvas?.width ?? webgpu.width;
+  const height = webgpu.canvas?.height ?? webgpu.height;
+  assert(
+    Number.isFinite(width) && Number.isFinite(height) && width! > 0 && height! > 0,
+    "XRGPUBinding requires XRDeviceOptions.webgpu to provide canvas or width/height",
+  );
+  return { width: width!, height: height! };
 }
 
 export class XRProjectionLayer extends XRLayer {
@@ -185,9 +197,10 @@ export class XRGPUBinding {
 
     // Varggles assumes each eye was rendered into a square target.
     // Use square eye textures as a sanity-check path to match Aardvark's setup.
+    const { width: outputWidth, height: outputHeight } = getWebGPUOutputSize(webgpu);
     const eyeSize = Math.max(
       1,
-      Math.floor(Math.max(webgpu.canvas.width / 2, webgpu.canvas.height) * scaleFactor),
+      Math.floor(Math.max(outputWidth / 2, outputHeight) * scaleFactor),
     );
     const width = eyeSize;
     const height = eyeSize;
@@ -331,6 +344,9 @@ export class XRGPUBinding {
     layer: XRProjectionLayer,
     webgpu: WebGPUCanvasConfig,
   ): void {
+    if (!webgpu.context) {
+      return;
+    }
     const resources = XRGPUBinding.getCompositionResources(webgpu);
     const layerState = layer[P_WEBGPU_LAYER];
     if (layerState.compositionResources !== resources) {
