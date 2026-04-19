@@ -285,9 +285,7 @@ export class XRSession extends EventTarget {
         const width = projectionLayer?.textureWidth ?? canvas.width;
         const height = projectionLayer?.textureHeight ?? canvas.height;
         if (this[P_SESSION].mode !== 'inline') {
-          const aspect =
-            (width * (this[P_SESSION].device.stereoEnabled ? 0.5 : 1.0)) /
-            height;
+          const aspect = width / height;
           mat4.perspective(
             this[P_SESSION].projectionMatrices[XREye.Left],
             this[P_SESSION].device.fovy,
