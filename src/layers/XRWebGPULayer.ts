@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import { mat4 } from 'gl-matrix';
 import { P_DEVICE, P_SESSION, P_VIEW, P_WEBGPU_LAYER } from '../private.js';
 import { XRSession } from '../session/XRSession.js';
 import { XRView } from '../views/XRView.js';
@@ -36,8 +37,11 @@ type WebGPUCanvasConfig = {
 
 type CompositionResources = {
   pipeline: GPURenderPipelineLike;
+  vargglesPipeline: GPURenderPipelineLike;
   sampler: GPUSamplerLike;
   bindGroupLayout: GPUBindGroupLayoutLike;
+  vargglesBindGroupLayout: GPUBindGroupLayoutLike;
+  uniformBuffer: any;
 };
 
 type ReadbackTarget = {
@@ -69,6 +73,9 @@ type BlackFrameDebugger = {
 
 const DEFAULT_COLOR_FORMAT: GPUTextureFormatLike = 'bgra8unorm';
 const DEFAULT_DEPTH_FORMAT: GPUTextureFormatLike = 'depth24plus';
+const VARGGLES_UNIFORM_FLOAT_COUNT = 20;
+const VARGGLES_UNIFORM_BUFFER_SIZE =
+  VARGGLES_UNIFORM_FLOAT_COUNT * Float32Array.BYTES_PER_ELEMENT;
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -78,6 +85,44 @@ function assert(condition: unknown, message: string): asserts condition {
 
 function alignTo256(value: number): number {
   return Math.ceil(value / 256) * 256;
+}
+
+function updateVargglesUniforms(
+  layer: XRProjectionLayer,
+  resources: CompositionResources,
+  flipY: boolean,
+  swapEyes: boolean,
+) {
+  const deviceState = layer[P_WEBGPU_LAYER].session[P_SESSION].device[P_DEVICE];
+  const headsetQuat = deviceState.quaternion?.quat;
+  const rotation = mat4.create();
+  const inverseRotation = mat4.create();
+
+  if (headsetQuat) {
+    mat4.fromQuat(rotation, headsetQuat);
+    mat4.invert(inverseRotation, rotation);
+  } else {
+    mat4.identity(inverseRotation);
+  }
+
+  inverseRotation[8] *= -1;
+  inverseRotation[9] *= -1;
+  inverseRotation[10] *= -1;
+
+  const uniformData = new Float32Array(VARGGLES_UNIFORM_FLOAT_COUNT);
+  uniformData.set(inverseRotation, 0);
+  uniformData[16] = flipY ? 1 : 0;
+  uniformData[17] = swapEyes ? 1 : 0;
+  uniformData[18] = deviceState.fovy
+    ? deviceState.fovy * 0.5
+    : (112 / 2) * (Math.PI / 180);
+  uniformData[19] = 0;
+
+  layer[P_WEBGPU_LAYER].device.queue.writeBuffer(
+    resources.uniformBuffer,
+    0,
+    uniformData,
+  );
 }
 
 function createReadbackTarget(
@@ -354,11 +399,17 @@ export class XRProjectionLayer extends XRLayer {
     session: XRSession;
     device: GPUDeviceLike;
     colorTexture: GPUTextureLike;
+    packedColorTexture: GPUTextureLike;
+    processedColorTexture: GPUTextureLike;
     depthTexture: GPUTextureLike | null;
     colorFormat: GPUTextureFormatLike;
     depthStencilFormat: GPUTextureFormatLike | null;
     textureWidth: number;
     textureHeight: number;
+    packedTextureWidth: number;
+    packedTextureHeight: number;
+    processedTextureWidth: number;
+    processedTextureHeight: number;
     textureType: 'texture' | 'texture-array';
     fixedFoveation: number;
   };
@@ -380,6 +431,10 @@ export class XRProjectionLayer extends XRLayer {
     const colorFormat = layerInit.colorFormat ?? DEFAULT_COLOR_FORMAT;
     const depthStencilFormat = layerInit.depthStencilFormat ?? DEFAULT_DEPTH_FORMAT;
     const depthOrArrayLayers = textureType === 'texture-array' ? 2 : 1;
+    const packedTextureWidth = width * 2;
+    const packedTextureHeight = height;
+    const processedTextureWidth = packedTextureWidth;
+    const processedTextureHeight = packedTextureWidth;
 
     const gpuTextureUsage = (globalThis as unknown as { GPUTextureUsage?: any })
       .GPUTextureUsage;
@@ -391,6 +446,30 @@ export class XRProjectionLayer extends XRLayer {
       colorTexture: device.createTexture({
         size: { width, height, depthOrArrayLayers },
         format: colorFormat,
+        dimension: '2d',
+        sampleCount: 1,
+        usage:
+          gpuTextureUsage.RENDER_ATTACHMENT |
+          gpuTextureUsage.TEXTURE_BINDING |
+          gpuTextureUsage.COPY_SRC,
+      }),
+      packedColorTexture: device.createTexture({
+        size: { width: packedTextureWidth, height: packedTextureHeight, depthOrArrayLayers: 1 },
+        format: colorFormat,
+        dimension: '2d',
+        sampleCount: 1,
+        usage:
+          gpuTextureUsage.RENDER_ATTACHMENT |
+          gpuTextureUsage.TEXTURE_BINDING |
+          gpuTextureUsage.COPY_SRC,
+      }),
+      processedColorTexture: device.createTexture({
+        size: {
+          width: processedTextureWidth,
+          height: processedTextureHeight,
+          depthOrArrayLayers: 1,
+        },
+        format: 'rgba8unorm',
         dimension: '2d',
         sampleCount: 1,
         usage:
@@ -411,6 +490,10 @@ export class XRProjectionLayer extends XRLayer {
       depthStencilFormat,
       textureWidth: width,
       textureHeight: height,
+      packedTextureWidth,
+      packedTextureHeight,
+      processedTextureWidth,
+      processedTextureHeight,
       textureType,
       fixedFoveation: 0,
     };
@@ -430,6 +513,30 @@ export class XRProjectionLayer extends XRLayer {
 
   get depthStencilTexture(): GPUTextureLike | null {
     return this[P_WEBGPU_LAYER].depthTexture;
+  }
+
+  get packedColorTexture(): GPUTextureLike {
+    return this[P_WEBGPU_LAYER].packedColorTexture;
+  }
+
+  get processedColorTexture(): GPUTextureLike {
+    return this[P_WEBGPU_LAYER].processedColorTexture;
+  }
+
+  get packedTextureWidth(): number {
+    return this[P_WEBGPU_LAYER].packedTextureWidth;
+  }
+
+  get packedTextureHeight(): number {
+    return this[P_WEBGPU_LAYER].packedTextureHeight;
+  }
+
+  get processedTextureWidth(): number {
+    return this[P_WEBGPU_LAYER].processedTextureWidth;
+  }
+
+  get processedTextureHeight(): number {
+    return this[P_WEBGPU_LAYER].processedTextureHeight;
   }
 
   get colorFormat(): GPUTextureFormatLike {
@@ -534,6 +641,9 @@ export class XRGPUBinding {
     const gpuShaderStage = (globalThis as unknown as { GPUShaderStage?: any })
       .GPUShaderStage;
     assert(gpuShaderStage, 'GPUShaderStage is not available on globalThis');
+    const gpuBufferUsage = (globalThis as unknown as { GPUBufferUsage?: any })
+      .GPUBufferUsage;
+    assert(gpuBufferUsage, 'GPUBufferUsage is not available on globalThis');
 
     const bindGroupLayout = config.device.createBindGroupLayout({
       entries: [
@@ -608,13 +718,140 @@ export class XRGPUBinding {
       primitive: { topology: 'triangle-list' },
     });
 
+    const vargglesBindGroupLayout = config.device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: gpuShaderStage.FRAGMENT,
+          texture: {
+            sampleType: 'float',
+            viewDimension: '2d',
+          },
+        },
+        {
+          binding: 1,
+          visibility: gpuShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
+        {
+          binding: 2,
+          visibility: gpuShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+
+    const vargglesPipeline = config.device.createRenderPipeline({
+      layout: config.device.createPipelineLayout({
+        bindGroupLayouts: [vargglesBindGroupLayout],
+      }),
+      vertex: {
+        module: config.device.createShaderModule({
+          code: `
+            struct VertexOutput {
+              @builtin(position) position : vec4<f32>,
+              @location(0) uv : vec2<f32>,
+            };
+
+            @vertex
+            fn vsMain(@builtin(vertex_index) vertexIndex : u32) -> VertexOutput {
+              var positions = array<vec2<f32>, 3>(
+                vec2<f32>(-1.0, -3.0),
+                vec2<f32>(-1.0, 1.0),
+                vec2<f32>(3.0, 1.0),
+              );
+              var output : VertexOutput;
+              let position = positions[vertexIndex];
+              output.position = vec4<f32>(position, 0.0, 1.0);
+              output.uv = position * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+              return output;
+            }
+          `,
+        }),
+        entryPoint: 'vsMain',
+      },
+      fragment: {
+        module: config.device.createShaderModule({
+          code: `
+            struct Uniforms {
+              lookRotation : mat4x4<f32>,
+              params : vec4<f32>,
+            };
+
+            @group(0) @binding(0) var inputTexture : texture_2d<f32>;
+            @group(0) @binding(1) var inputSampler : sampler;
+            @group(0) @binding(2) var<uniform> uniforms : Uniforms;
+
+            struct VertexOutput {
+              @builtin(position) position : vec4<f32>,
+              @location(0) uv : vec2<f32>,
+            };
+
+            @fragment
+            fn fsMain(input : VertexOutput) -> @location(0) vec4<f32> {
+              let PI = 3.141592653589793;
+              let HALF_PI = 0.5 * PI;
+              let QUARTER_PI = 0.25 * PI;
+
+              let xyFlipped = vec2<f32>(input.uv.x, 1.0 - input.uv.y);
+              let xyNormalized = 2.0 * xyFlipped - vec2<f32>(1.0, 1.0);
+              let xyAngles = xyNormalized * vec2<f32>(PI, HALF_PI);
+
+              var xyEyeAngles = xyAngles;
+              xyEyeAngles.y = xyEyeAngles.y * 2.0;
+
+              let renderTopHalf = xyEyeAngles.y >= 0.0;
+              if (renderTopHalf) {
+                xyEyeAngles.y = xyEyeAngles.y - HALF_PI;
+              } else {
+                xyEyeAngles.y = xyEyeAngles.y + HALF_PI;
+              }
+
+              let fovScalar = tan(uniforms.params.z) / tan(QUARTER_PI);
+              var lookupDirection = vec3<f32>(
+                sin(xyAngles.x) * cos(xyEyeAngles.y),
+                sin(xyEyeAngles.y),
+                cos(xyAngles.x) * cos(xyEyeAngles.y),
+              );
+              lookupDirection = (uniforms.lookRotation * vec4<f32>(lookupDirection, 0.0)).xyz;
+
+              var eyeUv = vec2<f32>(
+                (((lookupDirection.x / max(abs(lookupDirection.z), 0.0001)) / fovScalar) + 1.0) * 0.5,
+                (((lookupDirection.y / max(abs(lookupDirection.z), 0.0001)) / fovScalar) + 1.0) * 0.5,
+              );
+              eyeUv = clamp(eyeUv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+              if (uniforms.params.x > 0.5) {
+                eyeUv.y = 1.0 - eyeUv.y;
+              }
+
+              let useLeftHalf = select(renderTopHalf, !renderTopHalf, uniforms.params.y > 0.5);
+              let sampleUv = vec2<f32>(
+                eyeUv.x * 0.5 + select(0.5, 0.0, useLeftHalf),
+                eyeUv.y,
+              );
+              return textureSample(inputTexture, inputSampler, sampleUv);
+            }
+          `,
+        }),
+        entryPoint: 'fsMain',
+        targets: [{ format: 'rgba8unorm' }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
     const resources = {
       pipeline,
+      vargglesPipeline,
       sampler: config.device.createSampler({
         magFilter: 'linear',
         minFilter: 'linear',
       }),
       bindGroupLayout,
+      vargglesBindGroupLayout,
+      uniformBuffer: config.device.createBuffer({
+        size: VARGGLES_UNIFORM_BUFFER_SIZE,
+        usage: gpuBufferUsage.UNIFORM | gpuBufferUsage.COPY_DST,
+      }),
     };
 
     (config as WebGPUCanvasConfig & { __iwerResources?: CompositionResources }).__iwerResources =
@@ -633,6 +870,8 @@ export class XRGPUBinding {
     }
 
     const resources = XRGPUBinding.getCompositionResources(webgpu);
+    updateVargglesUniforms(layer, resources, true, true);
+    const packedTexture = layer.packedColorTexture;
     const bindGroup = webgpu.device.createBindGroup({
       layout: resources.bindGroupLayout,
       entries: [
@@ -649,8 +888,46 @@ export class XRGPUBinding {
     });
 
     const encoder = webgpu.device.createCommandEncoder();
+    const packedPass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: packedTexture.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        },
+      ],
+    });
+    packedPass.setPipeline(resources.pipeline);
+    packedPass.setBindGroup(0, bindGroup);
+    packedPass.draw(12, 1, 0, 0);
+    packedPass.end();
+
+    const processedBindGroup = webgpu.device.createBindGroup({
+      layout: resources.vargglesBindGroupLayout,
+      entries: [
+        { binding: 0, resource: packedTexture.createView() },
+        { binding: 1, resource: resources.sampler },
+        { binding: 2, resource: { buffer: resources.uniformBuffer } },
+      ],
+    });
+    const processedPass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: layer.processedColorTexture.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        },
+      ],
+    });
+    processedPass.setPipeline(resources.vargglesPipeline);
+    processedPass.setBindGroup(0, processedBindGroup);
+    processedPass.draw(3, 1, 0, 0);
+    processedPass.end();
+
     const mirrorTexture = webgpu.context.getCurrentTexture();
-    const pass = encoder.beginRenderPass({
+    const mirrorPass = encoder.beginRenderPass({
       colorAttachments: [
         {
           view: mirrorTexture.createView(),
@@ -660,10 +937,10 @@ export class XRGPUBinding {
         },
       ],
     });
-    pass.setPipeline(resources.pipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.draw(12, 1, 0, 0);
-    pass.end();
+    mirrorPass.setPipeline(resources.pipeline);
+    mirrorPass.setBindGroup(0, bindGroup);
+    mirrorPass.draw(12, 1, 0, 0);
+    mirrorPass.end();
 
     queueBlackFrameCheck(layer, webgpu, encoder, mirrorTexture);
 
