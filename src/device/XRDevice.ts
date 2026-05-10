@@ -210,6 +210,12 @@ export class XRDevice {
     updateViews: () => void;
     onBaseLayerSet: (baseLayer: XRWebGLLayer | null) => void;
     onSessionEnd: () => void;
+    /**
+     * Optional hook invoked from {@link XRSession} **after** {@link XRFrame} is created and
+     * **before** {@link onFrameStart} (native OpenVR / overlay timing should sample tracking
+     * here so `onFrameStart` → `XRTrackedInput.onFrameStart` sees fresh emulated poses).
+     */
+    onBeforeFrameStart?: (frame: XRFrame) => void;
     onFrameStart: (frame: XRFrame) => void;
 
     // action playback
@@ -689,6 +695,34 @@ export class XRDevice {
     } else {
       return this.activeInputs.map((input) => input.inputSource);
     }
+  }
+
+  /**
+   * Re-bake viewer and controller `targetRaySpace` matrices from the current
+   * emulated `position` / `quaternion` values. Call from the same XR
+   * `requestAnimationFrame` callback **after** writing fresh poses from a native
+   * runtime (e.g. OpenVR): `XRSession` invokes {@link onFrameStart} *before* user
+   * callbacks, so it would otherwise leave {@link onFrameStart} with stale data for
+   * this photon period.
+   */
+  syncEmulatedDevicePosesToSpaces(): void {
+    this[P_DEVICE].updateViews();
+    if (this[P_DEVICE].primaryInputMode === 'controller') {
+      for (const key of [XRHandedness.Left, XRHandedness.Right] as const) {
+        const controller = this[P_DEVICE].controllers[key];
+        if (controller && controller.connected) {
+          controller.applyPoseToTargetRaySpace();
+        }
+      }
+    }
+  }
+
+  /**
+   * Register a callback to run at the start of each IWER device frame, **before**
+   * `onFrameStart` publishes poses from emulated state. Pass `null` to clear.
+   */
+  setBeforeFrameStartHook(cb: ((frame: XRFrame) => void) | null | undefined): void {
+    this[P_DEVICE].onBeforeFrameStart = cb ?? undefined;
   }
 
   get canvasContainer(): HTMLDivElement {

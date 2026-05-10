@@ -73,12 +73,7 @@ export class XRTrackedInput {
   }
 
   onFrameStart(frame: XRFrame) {
-    const targetRaySpace = this[P_TRACKED_INPUT].inputSource.targetRaySpace;
-    mat4.fromRotationTranslation(
-      targetRaySpace[P_SPACE].offsetMatrix,
-      this[P_TRACKED_INPUT].quaternion.quat,
-      this[P_TRACKED_INPUT].position.vec3,
-    );
+    this.applyPoseToTargetRaySpace();
 
     const session = frame.session;
     this[P_TRACKED_INPUT].inputSource.gamepad!.buttons.forEach((button) => {
@@ -125,5 +120,22 @@ export class XRTrackedInput {
     this[P_TRACKED_INPUT].inputSourceChanged =
       this.connected !== this[P_TRACKED_INPUT].lastFrameConnected;
     this[P_TRACKED_INPUT].lastFrameConnected = this.connected;
+  }
+
+  /**
+   * Re-apply current `position` / `quaternion` to the input source’s
+   * `targetRaySpace` (same as the first part of {@link onFrameStart}), without
+   * gamepad or XRInputSourceEvent side effects. Call when an external driver updates
+   * pose **after** IWER’s pre-rAF `onFrameStart` (which still had last frame’s
+   * emulated state), so this frame’s render and `XRRigidTransform` / `getPose` see
+   * the new pose.
+   */
+  applyPoseToTargetRaySpace(): void {
+    const targetRaySpace = this[P_TRACKED_INPUT].inputSource.targetRaySpace;
+    mat4.fromRotationTranslation(
+      targetRaySpace[P_SPACE].offsetMatrix,
+      this[P_TRACKED_INPUT].quaternion.quat,
+      this[P_TRACKED_INPUT].position.vec3,
+    );
   }
 }

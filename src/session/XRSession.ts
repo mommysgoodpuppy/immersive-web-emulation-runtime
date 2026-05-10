@@ -348,6 +348,7 @@ export class XRSession extends EventTarget {
           this[P_SESSION].computeHitTestResults(frame);
         }
 
+        this[P_SESSION].device[P_DEVICE].onBeforeFrameStart?.(frame);
         this[P_SESSION].device[P_DEVICE].onFrameStart(frame);
         this[P_SESSION].updateActiveInputSources();
 
