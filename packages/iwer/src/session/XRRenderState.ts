@@ -7,6 +7,9 @@
 
 import { P_RENDER_STATE } from '../private.js';
 import { XRWebGLLayer } from '../layers/XRWebGLLayer.js';
+import { XRProjectionLayer } from '../layers/XRWebGPULayer.js';
+
+export type XRCompositionLayer = XRProjectionLayer;
 
 export class XRRenderState {
   [P_RENDER_STATE]: {
@@ -14,6 +17,7 @@ export class XRRenderState {
     depthFar: number;
     inlineVerticalFieldOfView: number | null;
     baseLayer: XRWebGLLayer | null;
+    layers: XRCompositionLayer[];
   };
 
   constructor(init: Partial<XRRenderStateInit> = {}, oldState?: XRRenderState) {
@@ -27,6 +31,7 @@ export class XRRenderState {
         oldState?.inlineVerticalFieldOfView ??
         null,
       baseLayer: init.baseLayer ?? oldState?.baseLayer ?? null,
+      layers: init.layers ?? oldState?.layers ?? [],
     };
   }
 
@@ -45,6 +50,10 @@ export class XRRenderState {
   get baseLayer(): XRWebGLLayer | null {
     return this[P_RENDER_STATE].baseLayer;
   }
+
+  get layers(): XRCompositionLayer[] {
+    return this[P_RENDER_STATE].layers;
+  }
 }
 
 // XRRenderStateInit interface definition for TypeScript
@@ -53,4 +62,5 @@ export interface XRRenderStateInit {
   depthFar?: number;
   inlineVerticalFieldOfView?: number;
   baseLayer?: XRWebGLLayer;
+  layers?: XRCompositionLayer[];
 }

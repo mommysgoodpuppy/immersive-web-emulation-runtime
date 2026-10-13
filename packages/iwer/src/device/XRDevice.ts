@@ -32,6 +32,7 @@ import {
   XRInputSourceArray,
 } from '../input/XRInputSource.js';
 import { XRLayer, XRWebGLLayer } from '../layers/XRWebGLLayer.js';
+import { XRGPUBinding, XRProjectionLayer } from '../layers/XRWebGPULayer.js';
 import {
   XRReferenceSpace,
   XRReferenceSpaceType,
@@ -78,6 +79,8 @@ export type WebXRFeature =
   | 'local-floor'
   | 'bounded-floor'
   | 'unbounded'
+  | 'layers'
+  | 'webgpu'
   | 'dom-overlay'
   | 'anchors'
   | 'plane-detection'
@@ -116,6 +119,15 @@ export interface XRDeviceOptions {
   visibilityMask: XRVisibilityMask | null;
   /** Whether a configured visibility mask starts enabled. */
   visibilityMaskEnabled: boolean;
+  webgpu: {
+    canvas?: { width: number; height: number };
+    context?: any;
+    device: any;
+    format: string;
+    width?: number;
+    height?: number;
+    present?: () => void;
+  };
 }
 
 const DEFAULTS = {
@@ -274,12 +286,19 @@ export class XRDevice {
       zIndex: string;
     };
     canvasContainer: HTMLDivElement;
+    webgpu?: XRDeviceOptions['webgpu'];
 
     getViewport: (layer: XRWebGLLayer, view: XRView) => XRViewport;
     viewportCache: { [key in XREye]?: XRViewport };
     updateViews: () => void;
     onBaseLayerSet: (baseLayer: XRWebGLLayer | null) => void;
     onSessionEnd: () => void;
+    /**
+     * Optional hook invoked from {@link XRSession} **after** {@link XRFrame} is created and
+     * **before** {@link onFrameStart} (native OpenVR / overlay timing should sample tracking
+     * here so `onFrameStart` → `XRTrackedInput.onFrameStart` sees fresh emulated poses).
+     */
+    onBeforeFrameStart?: (frame: XRFrame) => void;
     onFrameStart: (frame: XRFrame) => void;
 
     // action playback
@@ -345,24 +364,40 @@ export class XRDevice {
     const gaze = supportsGazeTracking(deviceConfig.supportedFeatures)
       ? new XRGazeInput(viewerSpace)
       : undefined;
+    const hasDocument =
+      typeof document !== 'undefined' &&
+      typeof document.createElement === 'function';
     const canvasContainer =
-      deviceOptions.canvasContainer ?? document.createElement('div');
-    canvasContainer.dataset.webxr_runtime = `Immersive Web Emulation Runtime v${VERSION}`;
-    canvasContainer.style.position = 'fixed';
-    canvasContainer.style.width = '100%';
-    canvasContainer.style.height = '100%';
-    canvasContainer.style.top = '0';
-    canvasContainer.style.left = '0';
-    canvasContainer.style.display = 'flex';
-    canvasContainer.style.justifyContent = 'center';
-    canvasContainer.style.alignItems = 'center';
-    canvasContainer.style.overflow = 'hidden';
-    canvasContainer.style.zIndex = '999';
+      deviceOptions.canvasContainer ??
+      (hasDocument
+        ? document.createElement('div')
+        : ({
+          dataset: {},
+          style: {},
+          appendChild() {},
+          removeChild() {},
+        } as unknown as HTMLDivElement));
+    if ('dataset' in canvasContainer) {
+      canvasContainer.dataset.webxr_runtime =
+        `Immersive Web Emulation Runtime v${VERSION}`;
+    }
+    Object.assign(canvasContainer.style, {
+      position: 'fixed',
+      width: '100%',
+      height: '100%',
+      top: '0',
+      left: '0',
+      display: 'flex',
+      justifyContent: 'center',
+      alignItems: 'center',
+      overflow: 'hidden',
+      zIndex: '999',
+    });
     const visibilityMask =
       deviceOptions.visibilityMask === null
         ? undefined
         : (deviceOptions.visibilityMask ?? deviceConfig.visibilityMask);
-    const visibilityMaskCanvas = visibilityMask
+    const visibilityMaskCanvas = visibilityMask && hasDocument
       ? document.createElement('canvas')
       : undefined;
     if (visibilityMaskCanvas) {
@@ -418,6 +453,7 @@ export class XRDevice {
       viewerSpace,
       viewSpaces,
       canvasContainer,
+      webgpu: deviceOptions.webgpu,
 
       getViewport: (layer: XRWebGLLayer, view: XRView) => {
         const canvas = layer.context.canvas;
@@ -489,6 +525,9 @@ export class XRDevice {
       },
       onBaseLayerSet: (baseLayer: XRWebGLLayer | null) => {
         if (!baseLayer) return;
+        if (typeof document === 'undefined' || !document.body) {
+          return;
+        }
 
         // backup canvas data
         const canvas = baseLayer.context.canvas as HTMLCanvasElement;
@@ -528,6 +567,10 @@ export class XRDevice {
       },
       onSessionEnd: () => {
         this[P_DEVICE].devui?.onSessionEnd?.();
+        if (typeof document === 'undefined' || !document.body) {
+          this[P_DEVICE].canvasData = undefined;
+          return;
+        }
         if (this[P_DEVICE].canvasData) {
           const { canvas, parent, width, height, zIndex } =
             this[P_DEVICE].canvasData;
@@ -557,7 +600,9 @@ export class XRDevice {
           }
           document.body.removeChild(this[P_DEVICE].canvasContainer);
           this[P_DEVICE].canvasData = undefined;
-          window.dispatchEvent(new Event('resize'));
+          if (typeof window !== 'undefined' && window.dispatchEvent) {
+            window.dispatchEvent(new Event('resize'));
+          }
         }
       },
       onFrameStart: (frame: XRFrame) => {
@@ -766,7 +811,11 @@ export class XRDevice {
         configurable: true,
       });
     };
-    defineMakeXRCompatible(WebGL2RenderingContext.prototype);
+    defineMakeXRCompatible(
+      typeof WebGL2RenderingContext !== 'undefined'
+        ? WebGL2RenderingContext.prototype
+        : undefined,
+    );
     // Also patch WebGL1 contexts, which can request XR compatibility too.
     defineMakeXRCompatible(
       (globalThis as { WebGLRenderingContext?: { prototype: object } })
@@ -820,6 +869,8 @@ export class XRDevice {
     setGlobal('XRHand', XRHand);
     setGlobal('XRLayer', XRLayer);
     setGlobal('XRWebGLLayer', XRWebGLLayer);
+    setGlobal('XRProjectionLayer', XRProjectionLayer);
+    setGlobal('XRGPUBinding', XRGPUBinding);
     setGlobal('XRSessionEvent', XRSessionEvent);
     setGlobal('XRInputSourceEvent', XRInputSourceEvent);
     setGlobal('XRInputSourcesChangeEvent', XRInputSourcesChangeEvent);
@@ -1032,6 +1083,34 @@ export class XRDevice {
     } else {
       return this.activeInputs.map((input) => input.inputSource);
     }
+  }
+
+  /**
+   * Re-bake viewer and controller `targetRaySpace` matrices from the current
+   * emulated `position` / `quaternion` values. Call from the same XR
+   * `requestAnimationFrame` callback **after** writing fresh poses from a native
+   * runtime (e.g. OpenVR): `XRSession` invokes {@link onFrameStart} *before* user
+   * callbacks, so it would otherwise leave {@link onFrameStart} with stale data for
+   * this photon period.
+   */
+  syncEmulatedDevicePosesToSpaces(): void {
+    this[P_DEVICE].updateViews();
+    if (this[P_DEVICE].primaryInputMode === 'controller') {
+      for (const key of [XRHandedness.Left, XRHandedness.Right] as const) {
+        const controller = this[P_DEVICE].controllers[key];
+        if (controller && controller.connected) {
+          controller.updateTargetRaySpace();
+        }
+      }
+    }
+  }
+
+  /**
+   * Register a callback to run at the start of each IWER device frame, **before**
+   * `onFrameStart` publishes poses from emulated state. Pass `null` to clear.
+   */
+  setBeforeFrameStartHook(cb: ((frame: XRFrame) => void) | null | undefined): void {
+    this[P_DEVICE].onBeforeFrameStart = cb ?? undefined;
   }
 
   get canvasContainer(): HTMLDivElement {
