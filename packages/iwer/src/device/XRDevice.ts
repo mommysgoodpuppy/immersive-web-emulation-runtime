@@ -257,6 +257,10 @@ export class XRDevice {
     hands: { [key in XRHandedness]?: XRHandInput };
     gaze?: XRGazeInput;
     primaryInputMode: 'controller' | 'hand';
+    handInputModes: {
+      [XRHandedness.Left]: 'controller' | 'hand';
+      [XRHandedness.Right]: 'controller' | 'hand';
+    };
     pendingReferenceSpaceReset: boolean;
     visibilityState: XRVisibilityState;
     pendingVisibilityState: XRVisibilityState | null;
@@ -437,6 +441,10 @@ export class XRDevice {
       hands,
       gaze,
       primaryInputMode: 'controller',
+      handInputModes: {
+        [XRHandedness.Left]: 'controller',
+        [XRHandedness.Right]: 'controller',
+      },
       pendingReferenceSpaceReset: false,
       visibilityState: 'visible',
       pendingVisibilityState: null,
@@ -1061,16 +1069,51 @@ export class XRDevice {
       return;
     }
     this[P_DEVICE].primaryInputMode = mode;
+    this[P_DEVICE].handInputModes[XRHandedness.Left] = mode;
+    this[P_DEVICE].handInputModes[XRHandedness.Right] = mode;
+  }
+
+  getHandInputMode(
+    handedness: 'left' | 'right',
+  ): 'controller' | 'hand' {
+    return this[P_DEVICE].handInputModes[handedness];
+  }
+
+  setHandInputMode(
+    handedness: 'left' | 'right',
+    mode: 'controller' | 'hand',
+  ): void {
+    if (mode !== 'controller' && mode !== 'hand') {
+      console.warn('hand input mode can only be "controller" or "hand"');
+      return;
+    }
+    this[P_DEVICE].handInputModes[handedness] = mode;
+    if (
+      this[P_DEVICE].handInputModes[XRHandedness.Left] === mode &&
+      this[P_DEVICE].handInputModes[XRHandedness.Right] === mode
+    ) {
+      this[P_DEVICE].primaryInputMode = mode;
+    }
   }
 
   get activeInputs(): XRTrackedInput[] {
     if (this[P_DEVICE].visibilityState !== 'visible') {
       return [];
     }
-    const primaryInputs: XRTrackedInput[] =
-      this[P_DEVICE].primaryInputMode === 'controller'
-        ? Object.values(this[P_DEVICE].controllers)
-        : Object.values(this[P_DEVICE].hands);
+    const primaryInputs: XRTrackedInput[] = [];
+    for (const side of [XRHandedness.Left, XRHandedness.Right] as const) {
+      const input =
+        this[P_DEVICE].handInputModes[side] === 'hand'
+          ? this[P_DEVICE].hands[side]
+          : this[P_DEVICE].controllers[side];
+      if (input) {
+        primaryInputs.push(input);
+      }
+    }
+    const noneController = this[P_DEVICE].controllers[XRHandedness.None];
+    if (noneController) {
+      primaryInputs.push(noneController);
+    }
     const activeInputs = this[P_DEVICE].gaze
       ? [...primaryInputs, this[P_DEVICE].gaze]
       : primaryInputs;
@@ -1086,7 +1129,7 @@ export class XRDevice {
   }
 
   /**
-   * Re-bake viewer and controller `targetRaySpace` matrices from the current
+   * Re-bake viewer and controller/hand `targetRaySpace` matrices from the current
    * emulated `position` / `quaternion` values. Call from the same XR
    * `requestAnimationFrame` callback **after** writing fresh poses from a native
    * runtime (e.g. OpenVR): `XRSession` invokes {@link onFrameStart} *before* user
@@ -1095,12 +1138,14 @@ export class XRDevice {
    */
   syncEmulatedDevicePosesToSpaces(): void {
     this[P_DEVICE].updateViews();
-    if (this[P_DEVICE].primaryInputMode === 'controller') {
-      for (const key of [XRHandedness.Left, XRHandedness.Right] as const) {
-        const controller = this[P_DEVICE].controllers[key];
-        if (controller && controller.connected) {
-          controller.updateTargetRaySpace();
-        }
+    for (const key of [XRHandedness.Left, XRHandedness.Right] as const) {
+      const mode = this[P_DEVICE].handInputModes[key];
+      const input =
+        mode === 'hand'
+          ? this[P_DEVICE].hands[key]
+          : this[P_DEVICE].controllers[key];
+      if (input && input.connected) {
+        input.updateTargetRaySpace();
       }
     }
   }

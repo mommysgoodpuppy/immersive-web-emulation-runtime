@@ -117,6 +117,8 @@ const mirrorMatrixToRight = (matrixLeft: mat4) => {
   }
 };
 
+const XR_HAND_JOINTS = Object.values(XRHandJoint);
+
 export class XRHandInput extends XRTrackedInput {
   [P_HAND_INPUT]: {
     poseId: string;
@@ -126,6 +128,9 @@ export class XRHandInput extends XRTrackedInput {
       // Additional poses can be specified freely with string keys.
       [poseId: string]: HandPose;
     };
+    globalSpace: GlobalSpace;
+    customJointPosesActive: boolean;
+    customGripPoseActive: boolean;
   };
 
   constructor(
@@ -153,7 +158,7 @@ export class XRHandInput extends XRTrackedInput {
       ...handInputConfig.fallbackProfileIds,
     ];
     const hand = new XRHand();
-    Object.values(XRHandJoint).forEach((jointName) => {
+    XR_HAND_JOINTS.forEach((jointName) => {
       hand.set(jointName, new XRJointSpace(jointName, targetRaySpace));
     });
     const inputSource = new XRInputSource(
@@ -170,6 +175,9 @@ export class XRHandInput extends XRTrackedInput {
     this[P_HAND_INPUT] = {
       poseId: 'default',
       poses: handInputConfig.poses,
+      globalSpace,
+      customJointPosesActive: false,
+      customGripPoseActive: false,
     };
 
     this.updateHandPose();
@@ -187,29 +195,104 @@ export class XRHandInput extends XRTrackedInput {
     this[P_HAND_INPUT].poseId = poseId;
   }
 
-  updateHandPose() {
-    const targetPose = this[P_HAND_INPUT].poses[this[P_HAND_INPUT].poseId];
-    const pinchPose = this[P_HAND_INPUT].poses.pinch;
-    Object.values(XRHandJoint).forEach((jointName) => {
-      const targetJointMatrix =
-        targetPose.jointTransforms[jointName].offsetMatrix;
-      const pinchJointMatrix =
-        pinchPose.jointTransforms[jointName].offsetMatrix;
-      const jointSpace = this.inputSource.hand!.get(jointName)!;
-      interpolateMatrix(
-        jointSpace[P_SPACE].offsetMatrix,
-        targetJointMatrix,
-        pinchJointMatrix,
-        this.pinchValue,
-      );
-      if (this.inputSource.handedness === XRHandedness.Right) {
-        mirrorMatrixToRight(jointSpace[P_SPACE].offsetMatrix);
+  /**
+   * Inject external world-space (globalSpace) joint transforms for all 25
+   * XRHandJoint entries in canonical order. While active, `updateHandPose()`
+   * will not overwrite the joint spaces with canned pose interpolation.
+   */
+  setCustomJointMatrices(
+    matrices: Float32Array,
+    radii?: Float32Array,
+  ): void {
+    const state = this[P_HAND_INPUT];
+    const hand = this.inputSource.hand!;
+    const defaultJoints = state.poses.default.jointTransforms;
+    if (!state.customJointPosesActive) {
+      state.customJointPosesActive = true;
+      for (let i = 0; i < XR_HAND_JOINTS.length; i++) {
+        const jointSpace = hand.get(XR_HAND_JOINTS[i])!;
+        jointSpace[P_SPACE].parentSpace = state.globalSpace;
       }
+    }
+    for (let i = 0; i < XR_HAND_JOINTS.length; i++) {
+      const jointName = XR_HAND_JOINTS[i];
+      const jointSpace = hand.get(jointName)!;
+      const dst = jointSpace[P_SPACE].offsetMatrix;
+      const base = i * 16;
+      for (let j = 0; j < 16; j++) {
+        dst[j] = matrices[base + j];
+      }
+      const r = radii && i < radii.length ? radii[i] : 0;
       jointSpace[P_JOINT_SPACE].radius =
-        (1 - this.pinchValue) * targetPose.jointTransforms[jointName].radius +
-        this.pinchValue * pinchPose.jointTransforms[jointName].radius;
-    });
-    if (targetPose.gripOffsetMatrix && pinchPose.gripOffsetMatrix) {
+        r > 0 ? r : defaultJoints[jointName].radius;
+    }
+  }
+
+  /**
+   * Inject an external world-space (globalSpace) matrix for `gripSpace`.
+   */
+  setCustomGripMatrix(matrix: Float32Array | mat4): void {
+    const state = this[P_HAND_INPUT];
+    const gripSpace = this.inputSource.gripSpace!;
+    if (!state.customGripPoseActive) {
+      state.customGripPoseActive = true;
+      gripSpace[P_SPACE].parentSpace = state.globalSpace;
+    }
+    const dst = gripSpace[P_SPACE].offsetMatrix;
+    for (let j = 0; j < 16; j++) {
+      dst[j] = matrix[j];
+    }
+  }
+
+  /** Restore canned pose interpolation relative to `targetRaySpace`. */
+  clearCustomJointPoses(): void {
+    const state = this[P_HAND_INPUT];
+    const targetRaySpace = this.inputSource.targetRaySpace;
+    if (state.customJointPosesActive) {
+      state.customJointPosesActive = false;
+      const hand = this.inputSource.hand!;
+      for (let i = 0; i < XR_HAND_JOINTS.length; i++) {
+        const jointSpace = hand.get(XR_HAND_JOINTS[i])!;
+        jointSpace[P_SPACE].parentSpace = targetRaySpace;
+      }
+    }
+    if (state.customGripPoseActive) {
+      state.customGripPoseActive = false;
+      this.inputSource.gripSpace![P_SPACE].parentSpace = targetRaySpace;
+    }
+    this.updateHandPose();
+  }
+
+  updateHandPose() {
+    const state = this[P_HAND_INPUT];
+    const targetPose = state.poses[state.poseId];
+    const pinchPose = state.poses.pinch;
+    if (!state.customJointPosesActive) {
+      XR_HAND_JOINTS.forEach((jointName) => {
+        const targetJointMatrix =
+          targetPose.jointTransforms[jointName].offsetMatrix;
+        const pinchJointMatrix =
+          pinchPose.jointTransforms[jointName].offsetMatrix;
+        const jointSpace = this.inputSource.hand!.get(jointName)!;
+        interpolateMatrix(
+          jointSpace[P_SPACE].offsetMatrix,
+          targetJointMatrix,
+          pinchJointMatrix,
+          this.pinchValue,
+        );
+        if (this.inputSource.handedness === XRHandedness.Right) {
+          mirrorMatrixToRight(jointSpace[P_SPACE].offsetMatrix);
+        }
+        jointSpace[P_JOINT_SPACE].radius =
+          (1 - this.pinchValue) * targetPose.jointTransforms[jointName].radius +
+          this.pinchValue * pinchPose.jointTransforms[jointName].radius;
+      });
+    }
+    if (
+      !state.customGripPoseActive &&
+      targetPose.gripOffsetMatrix &&
+      pinchPose.gripOffsetMatrix
+    ) {
       interpolateMatrix(
         this.inputSource.gripSpace![P_SPACE].offsetMatrix,
         targetPose.gripOffsetMatrix!,
